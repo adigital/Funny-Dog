@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Funny Dog</string>
+    <string name="start">Запустить</string>
+    <string name="stop">Остановить</string>
+    <string name="monitoring_active">Мониторинг активен</string>
+    <string name="monitoring_inactive">Мониторинг остановлен</string>
+    <string name="permission_microphone_rationale">Приложению нужен доступ к микрофону для мониторинга</string>
+    <string name="permission_notifications_rationale">Разрешите уведомления для фоновой работы</string>
+    <string name="threshold_label">Порог, dBFS</string>
+    <string name="level_label">Уровень</string>
+</resources>
