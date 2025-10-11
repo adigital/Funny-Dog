@@ -69,23 +69,32 @@ class AudioMonitorService : Service() {
     // Cached MediaPlayer
     private var cachedPlayer: MediaPlayer? = null
 
+    // Bluetooth keep-alive functionality
+    private var lastSoundPlayedAtMs: Long = 0L
+    private var bluetoothKeepAliveTimer: Thread? = null
+    private val bluetoothKeepAliveIntervalMs: Long = 60_000L // 1 minute
+    private val bluetoothKeepAliveThresholdMs: Long = 60_000L // 1 minute of silence
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                Log.d(TAG, "onStartCommand: ACTION_START")
+                if (isDebugLogsEnabled) Log.d(TAG, "onStartCommand: ACTION_START")
                 startMonitoring()
             }
 
             ACTION_STOP -> {
-                Log.d(TAG, "onStartCommand: ACTION_STOP")
+                if (isDebugLogsEnabled) Log.d(TAG, "onStartCommand: ACTION_STOP")
                 stopMonitoring()
             }
 
             ACTION_UPDATE_THRESHOLD -> {
                 val newT = intent.getFloatExtra(EXTRA_THRESHOLD_DBFS, thresholdDbfs)
-                Log.d(TAG, "onStartCommand: ACTION_UPDATE_THRESHOLD -> $newT dBFS")
+                if (isDebugLogsEnabled) Log.d(
+                    TAG,
+                    "onStartCommand: ACTION_UPDATE_THRESHOLD -> $newT dBFS"
+                )
                 thresholdDbfs = newT
                 // Persist
                 getSharedPreferences("settings", MODE_PRIVATE)
@@ -93,7 +102,7 @@ class AudioMonitorService : Service() {
             }
 
             ACTION_QUERY_STATE -> {
-                Log.d(TAG, "onStartCommand: ACTION_QUERY_STATE")
+                if (isDebugLogsEnabled) Log.d(TAG, "onStartCommand: ACTION_QUERY_STATE")
                 broadcastLevel(
                     emaDbfs ?: Float.NEGATIVE_INFINITY,
                     active = monitoringThread != null
@@ -121,18 +130,20 @@ class AudioMonitorService : Service() {
     @SuppressLint("MissingPermission")
     private fun startMonitoring() {
         if (monitoringThread != null) {
-            Log.d(TAG, "startMonitoring: already running")
+            if (isDebugLogsEnabled) Log.d(TAG, "startMonitoring: already running")
             return
         }
         // Load saved threshold
         thresholdDbfs = getSharedPreferences("settings", MODE_PRIVATE)
             .getFloat("threshold_dbfs", -30f)
-        Log.d(TAG, "startMonitoring with threshold $thresholdDbfs dBFS")
+        if (isDebugLogsEnabled) Log.d(TAG, "startMonitoring with threshold $thresholdDbfs dBFS")
         shouldRun = true
         emaDbfs = -120f
+        lastSoundPlayedAtMs = System.currentTimeMillis()
         val thread = Thread({ monitorLoop() }, "AudioMonitorThread")
         monitoringThread = thread
         thread.start()
+        startBluetoothKeepAliveTimer()
         updateNotification(active = true)
         broadcastLevel(Float.NEGATIVE_INFINITY, active = true)
     }
@@ -141,6 +152,7 @@ class AudioMonitorService : Service() {
         shouldRun = false
         monitoringThread?.interrupt()
         monitoringThread = null
+        stopBluetoothKeepAliveTimer()
         updateNotification(active = false)
         broadcastLevel(Float.NEGATIVE_INFINITY, active = false)
         if (isDebugLogsEnabled) Log.d(TAG, "stopMonitoring: stopped")
@@ -181,7 +193,7 @@ class AudioMonitorService : Service() {
         try {
             audioRecord.startRecording()
         } catch (t: Throwable) {
-            Log.e(TAG, "startRecording failed", t)
+            if (isDebugLogsEnabled) Log.e(TAG, "startRecording failed", t)
             stopMonitoring()
             return
         }
@@ -273,7 +285,7 @@ class AudioMonitorService : Service() {
                                 "AudioRecord reinitialized successfully"
                             )
                         } catch (t: Throwable) {
-                            Log.e(TAG, "AudioRecord reinit failed", t)
+                            if (isDebugLogsEnabled) Log.e(TAG, "AudioRecord reinit failed", t)
                             break
                         }
                     }
@@ -320,23 +332,23 @@ class AudioMonitorService : Service() {
 
     private fun triggerPlayback() {
         isPlaying = true
+        lastSoundPlayedAtMs = System.currentTimeMillis()
         // Try MediaPlayer with bundled raw resource; fall back to Tone if missing
         this
         val soundOptions = intArrayOf(
-            R.raw.sample_sound,
-            R.raw.sample_sound1,
-            R.raw.sample_sound2,
-            R.raw.sample_sound3,
-            R.raw.sample_sound4,
-            R.raw.sample_sound5,
-            R.raw.sample_sound6,
-            R.raw.sample_sound7,
-            R.raw.sample_sound8
+            R.raw.small1,
+            R.raw.small2,
+            R.raw.small3,
+            R.raw.small4,
+            R.raw.small5,
+            R.raw.small6,
+            R.raw.small7,
+            R.raw.small8
         )
         val chosen = try {
             soundOptions[Random.nextInt(soundOptions.size)]
         } catch (_: Throwable) {
-            R.raw.sample_sound
+            R.raw.small1
         }
         if (isDebugLogsEnabled) Log.d(TAG, "Chosen sound resId=$chosen")
         val player = ensurePlayer()
@@ -356,7 +368,7 @@ class AudioMonitorService : Service() {
                 player.prepare()
                 player.start()
             } catch (t: Throwable) {
-                Log.e(TAG, "MediaPlayer play failed, recreating", t)
+                if (isDebugLogsEnabled) Log.e(TAG, "MediaPlayer play failed, recreating", t)
                 releasePlayer()
             }
         } else {
@@ -428,7 +440,7 @@ class AudioMonitorService : Service() {
             try {
                 cachedPlayer = MediaPlayer()
             } catch (t: Throwable) {
-                Log.e(TAG, "Failed to create MediaPlayer", t)
+                if (isDebugLogsEnabled) Log.e(TAG, "Failed to create MediaPlayer", t)
                 cachedPlayer = null
             }
         }
@@ -442,5 +454,66 @@ class AudioMonitorService : Service() {
         } catch (_: Throwable) {
         }
         cachedPlayer = null
+    }
+
+    private fun startBluetoothKeepAliveTimer() {
+        stopBluetoothKeepAliveTimer() // Stop any existing timer
+        bluetoothKeepAliveTimer = Thread({
+            while (shouldRun) {
+                try {
+                    Thread.sleep(bluetoothKeepAliveIntervalMs)
+                    if (shouldRun) {
+                        val now = System.currentTimeMillis()
+                        val timeSinceLastSound = now - lastSoundPlayedAtMs
+
+                        if (timeSinceLastSound >= bluetoothKeepAliveThresholdMs) {
+                            if (isDebugLogsEnabled) {
+                                Log.d(
+                                    TAG,
+                                    "Bluetooth keep-alive: playing sample.wav after ${timeSinceLastSound}ms of silence"
+                                )
+                            }
+                            playBluetoothKeepAliveSound()
+                        }
+                    }
+                } catch (e: InterruptedException) {
+                    break
+                } catch (t: Throwable) {
+                    if (isDebugLogsEnabled) Log.w(TAG, "Bluetooth keep-alive timer error", t)
+                }
+            }
+        }, "BluetoothKeepAliveThread")
+        bluetoothKeepAliveTimer?.start()
+    }
+
+    private fun stopBluetoothKeepAliveTimer() {
+        bluetoothKeepAliveTimer?.interrupt()
+        bluetoothKeepAliveTimer = null
+    }
+
+    private fun playBluetoothKeepAliveSound() {
+        // Play sample.wav in a separate thread to avoid blocking
+        Thread {
+            try {
+                val player = MediaPlayer()
+                val afd = resources.openRawResourceFd(R.raw.sample)
+                player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                player.setOnCompletionListener {
+                    player.release()
+                    if (isDebugLogsEnabled) Log.d(TAG, "Bluetooth keep-alive sound completed")
+                }
+                player.setOnErrorListener { _, _, _ ->
+                    player.release()
+                    if (isDebugLogsEnabled) Log.w(TAG, "Bluetooth keep-alive sound error")
+                    true
+                }
+                player.prepare()
+                player.start()
+                if (isDebugLogsEnabled) Log.d(TAG, "Bluetooth keep-alive sound started")
+            } catch (t: Throwable) {
+                if (isDebugLogsEnabled) Log.e(TAG, "Failed to play Bluetooth keep-alive sound", t)
+            }
+        }.start()
     }
 }
